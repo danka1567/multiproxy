@@ -1,0 +1,106 @@
+name: MultiEmbed Resolver
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Run mode'
+        required: true
+        default: 'batch'
+        type: choice
+        options:
+          - single
+          - batch
+      url:
+        description: 'Single URL to resolve (only for single mode)'
+        required: false
+        default: 'https://multiembed.mov/?video_id=280&tmdb=1'
+      limit:
+        description: 'Max TMDB IDs to process in batch mode (0 = all)'
+        required: false
+        default: '0'
+
+  schedule:
+    - cron: '0 */6 * * *'   # Run every 6 hours
+
+  push:
+    branches: [ main, master ]
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Verify Proxy (Anti-Detection)
+        run: |
+          python3 - << 'PYEOF'
+          import urllib.request, json, sys, random
+          PROXIES = [
+              ("31.59.20.176",  6754), ("31.56.127.193", 7684), ("45.38.107.97",  6014),
+              ("38.154.203.95", 5863), ("198.105.121.200", 6462), ("64.137.96.74",  6641),
+              ("198.23.243.226", 6361), ("38.154.185.97", 6370), ("142.111.67.146", 5611),
+              ("191.96.254.138", 6185),
+          ]
+          PROXY_USER = "glsbcfvl"
+          PROXY_PASS = "336gxb0or4n9"
+
+          host, port = random.choice(PROXIES)
+          proxy_url = f"http://{PROXY_USER}:{PROXY_PASS}@{host}:{port}"
+          opener = urllib.request.build_opener(
+              urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url})
+          )
+          opener.addheaders = [("User-Agent", "Mozilla/5.0")]
+          try:
+              with opener.open("https://api.ipify.org?format=json", timeout=10) as r:
+                  ip = json.loads(r.read())["ip"]
+              print(f"Outbound IP: {ip}")
+          except Exception as e:
+              print(f"::warning::Proxy check failed: {e}")
+          PYEOF
+
+      - name: Run Batch Resolver (All TMDB IDs)
+        if: github.event.inputs.mode != 'single'
+        env:
+          LIMIT: ${{ github.event.inputs.limit || 0 }}
+        run: |
+          python3 batch_resolver.py
+
+      - name: Run Single URL Resolver
+        if: github.event.inputs.mode == 'single'
+        env:
+          RESOLVE_URL: ${{ github.event.inputs.url }}
+        run: |
+          python3 mutliembed_video-main/embed_resolver.py "$RESOLVE_URL" | tee result.json
+
+      - name: Upload Results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: resolver-results
+          path: |
+            all_resolves.json
+            result.json
+          retention-days: 14
+
+      - name: Show Summary
+        if: always()
+        run: |
+          echo "## Resolver Summary" >> $GITHUB_STEP_SUMMARY
+          if [ -f all_resolves.json ]; then
+            echo "✅ Batch completed. Check artifact for full results." >> $GITHUB_STEP_SUMMARY
+            echo '```json' >> $GITHUB_STEP_SUMMARY
+            jq '{total, successful, failed}' all_resolves.json >> $GITHUB_STEP_SUMMARY 2>/dev/null || cat all_resolves.json | head -n 30 >> $GITHUB_STEP_SUMMARY
+            echo '```' >> $GITHUB_STEP_SUMMARY
+          elif [ -f result.json ]; then
+            echo "Single URL result:" >> $GITHUB_STEP_SUMMARY
+            cat result.json >> $GITHUB_STEP_SUMMARY
+          fi
